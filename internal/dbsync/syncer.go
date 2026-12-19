@@ -100,6 +100,10 @@ func (s *Syncer) SyncSource(ctx context.Context, src DatabaseSource) (SyncResult
 		return res, err
 	}
 	defer s.releaseSync()
+	if err := ctx.Err(); err != nil {
+		res.Status = "cancelled"
+		return res, err
+	}
 
 	packDir, err := resolvePackDir(s.DatabasesDir, src.ID)
 	if err != nil {
@@ -193,6 +197,9 @@ func (s *Syncer) applyEntries(
 		}
 		res.Downloaded++
 	}
+	if err := ctx.Err(); err != nil {
+		return s.finishCancelled(packDir, state, res, err)
+	}
 	if src.Prune {
 		res.Pruned = pruneMissing(packDir, state, remoteSet)
 	}
@@ -240,6 +247,9 @@ func (s *Syncer) downloadAndSave(ctx context.Context, packDir string, state *Syn
 	}
 	if _, err := irfile.Parse(bytes.NewReader(data)); err != nil {
 		return fmt.Errorf("%w: %v", ErrInvalidIRPayload, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	dst := filepath.Join(packDir, e.safeName)
 	if err := writeFileAtomic(dst, data, packDirPerm, packFilePerm); err != nil {

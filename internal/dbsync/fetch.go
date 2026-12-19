@@ -36,7 +36,7 @@ func (s *Syncer) syncGitHubTree(ctx context.Context, src DatabaseSource, packDir
 		apiBase, src.Repo, url.PathEscape(src.Branch))
 	body, etag, notModified, err := s.fetchIndex(ctx, treeURL, state.ETag)
 	if err != nil {
-		return SyncResult{PackID: src.ID, Status: "error"}, err
+		return indexErrorResult(ctx, src.ID, err)
 	}
 	if notModified {
 		state.LastSync = time.Now().UTC()
@@ -89,7 +89,7 @@ func (s *Syncer) extractGitHubEntries(src DatabaseSource, doc githubTreeResp) ([
 func (s *Syncer) syncJSONManifest(ctx context.Context, src DatabaseSource, packDir string, state *SyncState) (SyncResult, error) {
 	body, etag, notModified, err := s.fetchIndex(ctx, src.URL, state.ETag)
 	if err != nil {
-		return SyncResult{PackID: src.ID, Status: "error"}, err
+		return indexErrorResult(ctx, src.ID, err)
 	}
 	if notModified {
 		state.LastSync = time.Now().UTC()
@@ -125,7 +125,17 @@ func (s *Syncer) syncJSONManifest(ctx context.Context, src DatabaseSource, packD
 	return s.applyEntries(ctx, src, packDir, state, etag, entries, skipped, errs)
 }
 
+func indexErrorResult(ctx context.Context, packID string, err error) (SyncResult, error) {
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return SyncResult{PackID: packID, Status: "cancelled"}, ctxErr
+	}
+	return SyncResult{PackID: packID, Status: "error"}, err
+}
+
 func (s *Syncer) fetchIndex(ctx context.Context, rawURL, etag string) ([]byte, string, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, "", false, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, "", false, err
@@ -140,6 +150,9 @@ func (s *Syncer) fetchIndex(ctx context.Context, rawURL, etag string) ([]byte, s
 	}
 	defer resp.Body.Close()
 
+	if err := ctx.Err(); err != nil {
+		return nil, "", false, err
+	}
 	if resp.StatusCode == http.StatusNotModified {
 		return nil, etag, true, nil
 	}
@@ -153,6 +166,9 @@ func (s *Syncer) fetchIndex(ctx context.Context, rawURL, etag string) ([]byte, s
 	if err != nil {
 		return nil, "", false, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, "", false, err
+	}
 	if len(data) > maxIndexBytes {
 		return nil, "", false, fmt.Errorf("index exceeds limit: %w", ErrFileTooLarge)
 	}
@@ -160,6 +176,9 @@ func (s *Syncer) fetchIndex(ctx context.Context, rawURL, etag string) ([]byte, s
 }
 
 func (s *Syncer) fetchBounded(ctx context.Context, rawURL string, maxBytes int64) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return nil, err
@@ -171,6 +190,9 @@ func (s *Syncer) fetchBounded(ctx context.Context, rawURL string, maxBytes int64
 	}
 	defer resp.Body.Close()
 
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
 		return nil, fmt.Errorf("HTTP %d: %w", resp.StatusCode, ErrRateLimited)
 	}
@@ -179,6 +201,9 @@ func (s *Syncer) fetchBounded(ctx context.Context, rawURL string, maxBytes int64
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBytes+1))
 	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if int64(len(data)) > maxBytes {

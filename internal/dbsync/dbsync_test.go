@@ -377,8 +377,11 @@ func TestSyncerEdgeCasesCancelAndErrors(t *testing.T) {
 		t.Fatalf("mid-sync cancel: res=%+v err=%v", res, err)
 	}
 	st, err := LoadSyncState(filepath.Join(dbDir, "cancel-pack"))
-	if err != nil || st.Files["First.ir"] == "" {
-		t.Fatalf("expected partial state saved for First.ir, got %+v, %v", st, err)
+	if err != nil || st.Files["First.ir"] == "" || st.Files["Second.ir"] != "" || st.ETag != "" {
+		t.Fatalf("expected partial state saved for First.ir only without ETag, got %+v, %v", st, err)
+	}
+	if _, err := os.Stat(filepath.Join(dbDir, "cancel-pack", "Second.ir")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected Second.ir not written after cancel, stat err=%v", err)
 	}
 
 	// Next sync with fresh context completes, then 304 Not Modified.
@@ -409,4 +412,139 @@ func TestSyncerEdgeCasesCancelAndErrors(t *testing.T) {
 		t.Fatalf("expected ErrSyncInProgress on SyncSource, got %v", err)
 	}
 	syncer.releaseSync()
+}
+
+func TestSyncerCancelDeterminism(t *testing.T) {
+	tests := []struct {
+		name            string
+		cancelBefore    bool
+		cancelOnIndex   bool
+		blockAfterAbort bool
+		prune           bool
+		wantDownloaded  int
+		wantRequestsMax int32
+	}{
+		{
+			// Pre-cancelled context must short-circuit before hitting network.
+			name:            "pre_cancelled_context",
+			cancelBefore:    true,
+			wantDownloaded:  0,
+			wantRequestsMax: 0,
+		},
+		{
+			// Cancellation racing with immediate index 200 OK must return cancelled.
+			name:            "cancel_during_index_immediate_response",
+			cancelOnIndex:   true,
+			wantDownloaded:  0,
+			wantRequestsMax: 1,
+		},
+		{
+			// Mid-flight cancel while server blocks on second blob aborts deterministically.
+			name:            "cancel_mid_download_blocked",
+			blockAfterAbort: true,
+			prune:           true,
+			wantDownloaded:  1,
+			wantRequestsMax: 3,
+		},
+		{
+			// Cancel on final entry followed immediately by 200 OK must neither save
+			// the cancelled file, prune stale files, nor advance the ETag.
+			name:            "cancel_last_file_immediate_response_skips_prune",
+			blockAfterAbort: false,
+			prune:           true,
+			wantDownloaded:  1,
+			wantRequestsMax: 3,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			if tc.cancelBefore {
+				cancel()
+			}
+
+			var reqCount atomic.Int32
+			var srvURL string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				reqCount.Add(1)
+				switch r.URL.Path {
+				case "/manifest.json":
+					if tc.cancelOnIndex {
+						cancel()
+					}
+					w.Header().Set("ETag", `"etag-new"`)
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"version": 1,
+						"files": []map[string]any{
+							{"name": "First.ir", "url": srvURL + "/first.ir", "sha256": sha256Hex(validIRPayload)},
+							{"name": "Second.ir", "url": srvURL + "/second.ir", "sha256": sha256Hex(validIRPayload)},
+						},
+					})
+				case "/first.ir":
+					_, _ = w.Write([]byte(validIRPayload))
+				case "/second.ir":
+					cancel()
+					if tc.blockAfterAbort {
+						<-r.Context().Done()
+						return
+					}
+					_, _ = w.Write([]byte(validIRPayload))
+				}
+			}))
+			defer srv.Close()
+			srvURL = srv.URL
+
+			dbDir := filepath.Join(t.TempDir(), "databases")
+			packDir := filepath.Join(dbDir, "cancel-case")
+			if tc.prune {
+				if err := os.MkdirAll(packDir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(packDir, "Stale.ir"), []byte(validIRPayload), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				initState := NewSyncState()
+				initState.ETag = `"etag-old"`
+				initState.Files["Stale.ir"] = sha256Hex(validIRPayload)
+				if err := SaveSyncState(packDir, initState); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			syncer := NewSyncer(dbDir, srv.Client())
+			src := DatabaseSource{
+				ID:      "cancel-case",
+				Kind:    SourceJSONManifest,
+				URL:     srv.URL + "/manifest.json",
+				Enabled: true,
+				Prune:   tc.prune,
+			}
+
+			res, err := syncer.SyncSource(ctx, src)
+			if !errors.Is(err, context.Canceled) || res.Status != "cancelled" || res.Downloaded != tc.wantDownloaded || res.Pruned != 0 {
+				t.Fatalf("SyncSource = (%+v, %v), want status=cancelled downloaded=%d pruned=0 err=context.Canceled",
+					res, err, tc.wantDownloaded)
+			}
+			if got := reqCount.Load(); got > tc.wantRequestsMax {
+				t.Fatalf("unexpected HTTP request count: got %d, want <= %d", got, tc.wantRequestsMax)
+			}
+			if tc.prune {
+				if _, err := os.Stat(filepath.Join(packDir, "Stale.ir")); err != nil {
+					t.Fatalf("cancelled sync must not prune Stale.ir: %v", err)
+				}
+				if _, err := os.Stat(filepath.Join(packDir, "Second.ir")); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("cancelled sync must not write Second.ir: %v", err)
+				}
+				st, err := LoadSyncState(packDir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if st.ETag != `"etag-old"` || st.Files["Second.ir"] != "" || st.Files["First.ir"] == "" {
+					t.Fatalf("unexpected post-cancel state: %+v", st)
+				}
+			}
+		})
+	}
 }
