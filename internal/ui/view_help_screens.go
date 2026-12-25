@@ -144,7 +144,7 @@ func helpForRemote(expert, readOnly bool) ScreenHelp {
 				{"F/X/Z/C", "Move cursor across 2-col button grid", false},
 				{"4/Ent", "Transmit highlighted button (1x)", true},
 				{"5 ADD+", "Learn & append a new IR button", true},
-				{"6/R", "Rename highlighted button (Btn_N)", true},
+				{"6/R", "Type a new name for highlighted button", true},
 				{"7/Del", "Delete highlighted button (2-step)", true},
 				k8,
 				{"Space", "Transmit highlighted button (3x burst)", false},

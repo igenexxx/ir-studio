@@ -238,7 +238,7 @@ func formatDeviceBadge(tr lirc.Transport) string {
 	return filepath.Base(tr.DevicePath())
 }
 
-func runUILoop(ctx context.Context, app *ui.App, canvas *fb.Canvas, keys <-chan input.KeyAction) error {
+func runUILoop(ctx context.Context, app *ui.App, canvas *fb.Canvas, keys <-chan input.KeyEvent) error {
 	ticker := time.NewTicker(uiFrameInterval)
 	defer ticker.Stop()
 
@@ -249,11 +249,11 @@ func runUILoop(ctx context.Context, app *ui.App, canvas *fb.Canvas, keys <-chan 
 		select {
 		case <-ctx.Done():
 			return nil
-		case act, ok := <-keys:
+		case ev, ok := <-keys:
 			if !ok {
 				return nil
 			}
-			if app.HandleKey(act) {
+			if app.HandleInput(ev) {
 				return nil
 			}
 			app.Render(canvas)
