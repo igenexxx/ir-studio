@@ -1,7 +1,6 @@
 package input
 
 import (
-	"encoding/binary"
 	"os"
 	"path/filepath"
 	"strings"
@@ -69,9 +68,9 @@ const (
 	codeDelete    uint16 = 111
 )
 
-// Reader provides an event channel of keyboard actions and a cleanup method.
+// Reader provides an event channel of key presses and a cleanup method.
 type Reader interface {
-	Events() <-chan KeyAction
+	Events() <-chan KeyEvent
 	Close() error
 }
 
@@ -119,24 +118,9 @@ func MapLinuxKeyCode(code uint16) KeyAction {
 	}
 }
 
-// ParseEvdevEvent decodes a 24-byte Linux input_event buffer into a KeyAction.
-func ParseEvdevEvent(buf []byte) (KeyAction, bool) {
-	if len(buf) < evdevEventSize {
-		return KeyNone, false
-	}
-	evType := binary.LittleEndian.Uint16(buf[16:18])
-	evCode := binary.LittleEndian.Uint16(buf[18:20])
-	evVal := int32(binary.LittleEndian.Uint32(buf[20:24]))
-	if evType != evKey || (evVal != keyValPress && evVal != keyValRepeat) {
-		return KeyNone, false
-	}
-	act := MapLinuxKeyCode(evCode)
-	return act, act != KeyNone
-}
-
 // EvdevReader reads CardputerZero TCA8418 keyboard events from /dev/input/event*.
 type EvdevReader struct {
-	ch    chan KeyAction
+	ch    chan KeyEvent
 	done  chan struct{}
 	files []*os.File
 	once  sync.Once
@@ -145,7 +129,7 @@ type EvdevReader struct {
 // StartEvdevReader opens CardputerZero keyboard evdev nodes and starts background readers.
 func StartEvdevReader() *EvdevReader {
 	r := &EvdevReader{
-		ch:   make(chan KeyAction, evdevChanBuf),
+		ch:   make(chan KeyEvent, evdevChanBuf),
 		done: make(chan struct{}),
 	}
 	for _, p := range findKeyboardEvdevPaths() {
@@ -159,8 +143,8 @@ func StartEvdevReader() *EvdevReader {
 	return r
 }
 
-// Events returns the read-only KeyAction stream.
-func (r *EvdevReader) Events() <-chan KeyAction { return r.ch }
+// Events returns the read-only KeyEvent stream.
+func (r *EvdevReader) Events() <-chan KeyEvent { return r.ch }
 
 // Close stops all evdev reader goroutines and closes opened device files.
 func (r *EvdevReader) Close() error {
@@ -173,8 +157,9 @@ func (r *EvdevReader) Close() error {
 	return nil
 }
 
-func readEvdevLoop(dev *os.File, ch chan<- KeyAction, done <-chan struct{}) {
+func readEvdevLoop(dev *os.File, ch chan<- KeyEvent, done <-chan struct{}) {
 	buf := make([]byte, evdevEventSize)
+	var dec Decoder
 	for {
 		select {
 		case <-done:
@@ -185,9 +170,9 @@ func readEvdevLoop(dev *os.File, ch chan<- KeyAction, done <-chan struct{}) {
 		if err != nil || n < evdevEventSize {
 			return
 		}
-		if act, ok := ParseEvdevEvent(buf[:n]); ok {
+		if ev, ok := dec.Decode(buf[:n]); ok {
 			select {
-			case ch <- act:
+			case ch <- ev:
 			default:
 			}
 		}
@@ -211,25 +196,25 @@ func findKeyboardEvdevPaths() []string {
 
 // MockReader is an in-memory Reader for headless tests and simulators.
 type MockReader struct {
-	ch   chan KeyAction
+	ch   chan KeyEvent
 	once sync.Once
 }
 
 // NewMockReader constructs a buffered MockReader.
 func NewMockReader() *MockReader {
-	return &MockReader{ch: make(chan KeyAction, evdevChanBuf)}
+	return &MockReader{ch: make(chan KeyEvent, evdevChanBuf)}
 }
 
 // Send injects a KeyAction non-blockingly into the mock stream.
 func (m *MockReader) Send(act KeyAction) {
 	select {
-	case m.ch <- act:
+	case m.ch <- KeyEvent{Action: act}:
 	default:
 	}
 }
 
-// Events returns the read-only KeyAction channel.
-func (m *MockReader) Events() <-chan KeyAction { return m.ch }
+// Events returns the read-only KeyEvent channel.
+func (m *MockReader) Events() <-chan KeyEvent { return m.ch }
 
 // Close closes the mock channel once.
 func (m *MockReader) Close() error {

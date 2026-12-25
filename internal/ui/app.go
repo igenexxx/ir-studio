@@ -110,6 +110,7 @@ func (a *App) SwitchTab(t Tab) {
 	a.Home.ConfirmExit = false
 	a.RX.GuardPending = false
 	a.Remote.ConfirmDel = false
+	a.Remote.Rename = RenameState{}
 	a.Saved.ConfirmDel = false
 	a.Saved.ConfirmPurge = false
 	a.Macro.ConfirmDel = false
@@ -148,6 +149,16 @@ func (a *App) InjectCapture(cap lirc.RXCapture) {
 	}
 	a.Chrome.Ambient = a.ambient.Snapshot(nowNs)
 	a.onRXCapture(cap)
+}
+
+// HandleInput routes a key press to the open text field, or to HandleKey as a
+// shortcut when no field is open. Returns true to exit the app.
+func (a *App) HandleInput(ev input.KeyEvent) bool {
+	if a.Remote.Rename.Active {
+		a.handleRenameInput(ev)
+		return false
+	}
+	return a.HandleKey(ev.Action)
 }
 
 // HandleKey dispatches a CardputerZero key action. Returns true to exit the app.

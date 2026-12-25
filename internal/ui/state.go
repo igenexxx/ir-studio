@@ -160,6 +160,7 @@ type RemoteState struct {
 	LastTXBtn    string
 	ConfirmDel   bool
 	LearnPending bool
+	Rename       RenameState
 	FileIdx      int
 	RepeatCount  int
 	AC           ACControlState

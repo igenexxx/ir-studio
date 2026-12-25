@@ -77,10 +77,10 @@ func (a *App) handleRemoteKey(act input.KeyAction) bool {
 		if a.Set.Settings.ExpertMode {
 			a.startRemoteLearn()
 		} else {
-			a.renameRemoteButton()
+			a.startRemoteRename()
 		}
 	case input.KeyR:
-		a.renameRemoteButton()
+		a.startRemoteRename()
 	case input.Key1:
 		a.Remote.AC.Active = true
 	case input.KeySoft7, input.KeyDel:
@@ -172,19 +172,6 @@ func (a *App) startRemoteLearn() {
 	}
 }
 
-func (a *App) renameRemoteButton() {
-	if !a.Remote.Loaded || a.Remote.Cursor >= len(a.Remote.Entry.Signals) {
-		return
-	}
-	if a.Remote.Entry.ReadOnly {
-		a.SetToast("Read-only DB - press 8 PROMO", fb.ColAmber)
-		return
-	}
-	sig := &a.Remote.Entry.Signals[a.Remote.Cursor]
-	sig.Name = fmt.Sprintf("Btn_%d", a.Remote.Cursor+1)
-	a.persistActiveRemote("Renamed to " + sig.Name)
-}
-
 func (a *App) requestRemoteDel() {
 	if !a.Remote.Loaded || a.Remote.Cursor >= len(a.Remote.Entry.Signals) {
 		return
@@ -225,19 +212,21 @@ func (a *App) handleRemoteSoft8() {
 	a.SwitchTab(TabSaved)
 }
 
-func (a *App) persistActiveRemote(okMsg string) {
+// persistActiveRemote saves the open USER remote and reports whether it succeeded.
+func (a *App) persistActiveRemote(okMsg string) bool {
 	if a.Deps.Store == nil || a.Remote.Entry.ReadOnly {
-		return
+		return false
 	}
 	f := &irfile.IRFile{Version: irfile.SupportedVersion, Signals: a.Remote.Entry.Signals}
 	saved, err := a.Deps.Store.SaveUserRemote(a.Remote.Entry.RelPath, f)
 	if err != nil {
 		a.SetToast("Save err: "+truncate(err.Error(), 24), fb.ColRed)
-		return
+		return false
 	}
 	a.Remote.Entry = saved
 	a.refreshSaved()
 	a.SetToast(okMsg, fb.ColEmerald)
+	return true
 }
 
 func (a *App) renderRemote(c *fb.Canvas) {
@@ -256,6 +245,11 @@ func (a *App) renderRemote(c *fb.Canvas) {
 		drawConfirmBanner(c, "Delete button? [Enter=YES Esc=NO]")
 	} else if a.Remote.LearnPending {
 		drawConfirmBanner(c, "AIM REMOTE & PRESS BUTTON TO ADD...")
+	}
+	if a.Remote.Rename.Active {
+		a.drawRenameField(c)
+		drawRenameNavBar(c)
+		return
 	}
 	s8 := "BACK"
 	if a.Remote.Loaded && a.Remote.Entry.ReadOnly {
